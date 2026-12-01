@@ -1,0 +1,387 @@
+From 8ae9e98ca742e02e9a73947afb945a7dcf7309d8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 19:54:06 +0000
+Subject: [PATCH] ipq40xx: add support for Fortinet FAP-221E (Gen2)
+
+The FortiAP 221E is a dual-band 802.11ac Wave 2 access point built on
+the Qualcomm IPQ4019 with 32 MB of SPI-NOR flash. Hardware details were
+read from a running Gen2 unit (P/N P23607-02) via the stock FortiAP CLI.
+
+Specifications:
+ - SoC:    Qualcomm IPQ4019
+ - Flash:  32 MB SPI-NOR (Macronix MX25L25635E)
+ - WLAN:   IPQ4019 on-die 2x2 2.4 GHz + 2x2 5 GHz
+ - Switch: integrated ESS with QCA8075 PHY
+ - Eth:    1x 1000Base-T (802.3at PoE or 12 Vdc)
+ - USB:    1x USB 3.0
+ - Serial: ttyMSM0, 9600 8N1
+
+The flash keeps the stock Qualcomm QSDK layout, with U-Boot in
+0:APPSBL, radio calibration in 0:ART and the base MAC, serial number
+and regulatory code in 0:MFGDATA.
+
+Bring-up state: LEDs are omitted pending GPIO numbers from the stock
+device tree, and all five switch ports are enabled until the port
+wired to the single RJ45 is identified.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01JxPgaZnwEQnVQKZZCESsQv
+---
+ .../ipq40xx/dts/qcom-ipq4019-fap-221e.dts     | 320 ++++++++++++++++++
+ target/linux/ipq40xx/image/generic.mk         |  13 +
+ 2 files changed, 333 insertions(+)
+ create mode 100644 target/linux/ipq40xx/dts/qcom-ipq4019-fap-221e.dts
+
+diff --git a/target/linux/ipq40xx/dts/qcom-ipq4019-fap-221e.dts b/target/linux/ipq40xx/dts/qcom-ipq4019-fap-221e.dts
+new file mode 100644
+index 0000000..12276db
+--- /dev/null
++++ b/target/linux/ipq40xx/dts/qcom-ipq4019-fap-221e.dts
+@@ -0,0 +1,320 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++
++#include "qcom-ipq4019.dtsi"
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/leds/common.h>
++#include <dt-bindings/soc/qcom,tcsr.h>
++
++/ {
++	model = "Fortinet FAP-221E";
++	compatible = "fortinet,fap-221e", "qcom,ipq4019";
++
++	aliases {
++		ethernet0 = &gmac;
++		label-mac-device = &gmac;
++	};
++
++	soc {
++		counter@4a1000 {
++			compatible = "qcom,qca-gcnt";
++			reg = <0x4a1000 0x4>;
++		};
++
++		tcsr@1949000 {
++			compatible = "qcom,tcsr";
++			reg = <0x1949000 0x100>;
++			qcom,wifi_glb_cfg = <TCSR_WIFI_GLB_CFG>;
++		};
++
++		tcsr@194b000 {
++			compatible = "qcom,tcsr";
++			reg = <0x194b000 0x100>;
++			qcom,usb-hsphy-mode-select = <TCSR_USB_HSPHY_HOST_MODE>;
++		};
++
++		ess_tcsr@1953000 {
++			compatible = "qcom,tcsr";
++			reg = <0x1953000 0x1000>;
++			qcom,ess-interface-select = <TCSR_ESS_PSGMII>;
++		};
++
++		tcsr@1957000 {
++			compatible = "qcom,tcsr";
++			reg = <0x1957000 0x100>;
++			qcom,wifi_noc_memtype_m0_m2 = <TCSR_WIFI_NOC_MEMTYPE_M0_M2>;
++		};
++	};
++
++	keys {
++		compatible = "gpio-keys";
++
++		/* stock kernel: "gpio-63 (wps)" under /soc/gpio_keys/button@1 */
++		reset {
++			label = "reset";
++			gpios = <&tlmm 63 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_RESTART>;
++		};
++	};
++
++	/*
++	 * LEDs are deliberately omitted for bring-up.
++	 * Stock DT exposes /soc/gpio-leds-gen2/{power,bluetooth,eth1G,wifi0,wifi1}
++	 * but the GPIO numbers are not in the boot log. Read them from the
++	 * stock DTB once OpenWrt is running from RAM, then add them here.
++	 */
++};
++
++&watchdog {
++	status = "okay";
++};
++
++&prng {
++	status = "okay";
++};
++
++&blsp_dma {
++	status = "okay";
++};
++
++&blsp1_uart1 {
++	status = "okay";
++	pinctrl-0 = <&serial_0_pins>;
++	pinctrl-names = "default";
++};
++
++&blsp1_spi1 {
++	status = "okay";
++	pinctrl-0 = <&spi_0_pins>;
++	pinctrl-names = "default";
++	cs-gpios = <&tlmm 54 GPIO_ACTIVE_LOW>;
++
++	flash@0 {
++		compatible = "jedec,spi-nor";
++		reg = <0>;
++		spi-max-frequency = <24000000>;
++
++		partitions {
++			compatible = "fixed-partitions";
++			#address-cells = <1>;
++			#size-cells = <1>;
++
++			partition@0 {
++				label = "0:SBL1";
++				reg = <0x00000000 0x00040000>;
++				read-only;
++			};
++
++			partition@40000 {
++				label = "0:MIBIB";
++				reg = <0x00040000 0x00020000>;
++				read-only;
++			};
++
++			partition@60000 {
++				label = "0:QSEE";
++				reg = <0x00060000 0x00060000>;
++				read-only;
++			};
++
++			partition@c0000 {
++				label = "0:CDT";
++				reg = <0x000c0000 0x00010000>;
++				read-only;
++			};
++
++			partition@d0000 {
++				label = "0:DDRPARAMS";
++				reg = <0x000d0000 0x00010000>;
++				read-only;
++			};
++
++			partition@e0000 {
++				label = "0:APPSBLENV";
++				reg = <0x000e0000 0x00010000>;
++			};
++
++			partition@f0000 {
++				label = "0:APPSBL";
++				reg = <0x000f0000 0x00080000>;
++				read-only;
++			};
++
++			art: partition@170000 {
++				label = "0:ART";
++				reg = <0x00170000 0x00010000>;
++				read-only;
++
++				nvmem-layout {
++					compatible = "fixed-layout";
++					#address-cells = <1>;
++					#size-cells = <1>;
++
++					/* 0x2f20 == 12064 bytes, matching the
++					 * stock /tmp/wifi{0,1}.caldata size */
++					precal_art_1000: precal@1000 {
++						reg = <0x1000 0x2f20>;
++					};
++
++					precal_art_5000: precal@5000 {
++						reg = <0x5000 0x2f20>;
++					};
++				};
++			};
++
++			partition@180000 {
++				label = "0:HLOS";
++				reg = <0x00180000 0x00400000>;
++			};
++
++			partition@580000 {
++				label = "rootfs";
++				reg = <0x00580000 0x01600000>;
++			};
++
++			partition@1b80000 {
++				label = "reserved";
++				reg = <0x01b80000 0x00260000>;
++				read-only;
++			};
++
++			partition@1de0000 {
++				label = "config";
++				reg = <0x01de0000 0x00080000>;
++				read-only;
++			};
++
++			partition@1e60000 {
++				label = "reserved2";
++				reg = <0x01e60000 0x00190000>;
++				read-only;
++			};
++
++			/* holds base MAC, serial number and regulatory code */
++			partition@1ff0000 {
++				label = "0:MFGDATA";
++				reg = <0x01ff0000 0x00010000>;
++				read-only;
++			};
++		};
++	};
++};
++
++&tlmm {
++	serial_0_pins: serial_0_pinmux {
++		mux {
++			pins = "gpio60", "gpio61";
++			function = "blsp_uart0";
++			bias-disable;
++		};
++	};
++
++	mdio_pins: mdio_pinmux {
++		mux_mdio {
++			pins = "gpio53";
++			function = "mdio";
++			bias-pull-up;
++		};
++
++		mux_mdc {
++			pins = "gpio52";
++			function = "mdc";
++			bias-pull-up;
++		};
++	};
++
++	spi_0_pins: spi_0_pinmux {
++		mux_spi {
++			function = "blsp_spi0";
++			pins = "gpio55", "gpio56", "gpio57";
++			drive-strength = <12>;
++			bias-disable;
++		};
++
++		mux_cs {
++			function = "gpio";
++			pins = "gpio54";
++			drive-strength = <2>;
++			bias-disable;
++			output-high;
++		};
++	};
++};
++
++&mdio {
++	status = "okay";
++	pinctrl-0 = <&mdio_pins>;
++	pinctrl-names = "default";
++};
++
++&gmac {
++	status = "okay";
++};
++
++&switch {
++	status = "okay";
++};
++
++/*
++ * Bring-up: enable every PHY port. The 221E has one physical RJ45, so
++ * exactly one of these is wired; the rest stay down. Trim to the real
++ * one once identified.
++ */
++&swport1 {
++	status = "okay";
++	label = "lan1";
++};
++
++&swport2 {
++	status = "okay";
++	label = "lan2";
++};
++
++&swport3 {
++	status = "okay";
++	label = "lan3";
++};
++
++&swport4 {
++	status = "okay";
++	label = "lan4";
++};
++
++&swport5 {
++	status = "okay";
++	label = "lan5";
++};
++
++&usb3_ss_phy {
++	status = "okay";
++};
++
++&usb3_hs_phy {
++	status = "okay";
++};
++
++&usb3 {
++	status = "okay";
++};
++
++&usb2_hs_phy {
++	status = "okay";
++};
++
++&usb2 {
++	status = "okay";
++};
++
++&wifi0 {
++	status = "okay";
++	nvmem-cell-names = "pre-calibration";
++	nvmem-cells = <&precal_art_1000>;
++	qcom,calibration-variant = "fortinet-fap-221e";
++};
++
++&wifi1 {
++	status = "okay";
++	nvmem-cell-names = "pre-calibration";
++	nvmem-cells = <&precal_art_5000>;
++	qcom,calibration-variant = "fortinet-fap-221e";
++};
+diff --git a/target/linux/ipq40xx/image/generic.mk b/target/linux/ipq40xx/image/generic.mk
+index 6f072a2..dbe6b0b 100644
+--- a/target/linux/ipq40xx/image/generic.mk
++++ b/target/linux/ipq40xx/image/generic.mk
+@@ -575,6 +575,19 @@ define Device/ezviz_cs-w3-wd1200g-eup
+ endef
+ TARGET_DEVICES += ezviz_cs-w3-wd1200g-eup
+ 
++define Device/fortinet_fap-221e
++	$(call Device/FitImageLzma)
++	DEVICE_VENDOR := Fortinet
++	DEVICE_MODEL := FAP-221E
++	SOC := qcom-ipq4019
++	BLOCKSIZE := 64k
++	KERNEL_SIZE := 4096k
++	IMAGE_SIZE := 22528k
++	IMAGE/sysupgrade.bin := append-kernel | pad-to $$$$(KERNEL_SIZE) | \
++		append-rootfs | pad-rootfs | check-size | append-metadata
++endef
++TARGET_DEVICES += fortinet_fap-221e
++
+ define Device/glinet_gl-a1300
+ 	$(call Device/FitImage)
+ 	$(call Device/UbiFit)
+-- 
+2.43.0
+
